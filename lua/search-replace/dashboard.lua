@@ -21,7 +21,6 @@
 ---@tag search-replace.dashboard
 
 ---@class SearchReplaceDashboard
----@field invalidate_cache fun() Invalidate the dashboard cache
 ---@field refresh_dashboard fun(cmdline?: string) Refresh the dashboard with current cmdline state
 ---@field close_dashboard fun() Close the dashboard
 ---@field toggle_dashboard fun() Toggle the dashboard visibility
@@ -41,16 +40,14 @@ local float_state = {
 
 ---@class DashboardState
 ---@field ns_id integer? Namespace ID for highlights
----@field last_parsed ParsedCommand? Cache of last parsed command
 ---@field hidden boolean Track if user manually hid the dashboard
----@field skip_count number Number of CmdlineChanged events to skip (from fake keystroke)
+---@field refresh_pending boolean A scheduled refresh is queued (coalesces CmdlineChanged bursts)
 
 ---@type DashboardState
 local dashboard_state = {
   ns_id = nil,
-  last_parsed = nil,
   hidden = false,
-  skip_count = 0, -- Number of CmdlineChanged events to skip (from fake keystroke)
+  refresh_pending = false,
 }
 
 -- Float helpers (inlined from float.lua)
@@ -482,31 +479,21 @@ local function compute_config(buf_id)
   }
 end
 
----Invalidate the dashboard cache to force next refresh
-function M.invalidate_cache()
-  dashboard_state.last_parsed = nil
-end
-
 ---Refresh the dashboard with current cmdline state
 ---@param cmdline? string Optional cmdline to parse (if not provided, reads current)
 function M.refresh_dashboard(cmdline)
-  -- CRITICAL: Guard for fast events (mini.notify pattern)
   if vim.in_fast_event() then
     return vim.schedule(function()
       M.refresh_dashboard(cmdline)
     end)
   end
 
-  -- Get current command line in safe context
   cmdline = cmdline or vim.fn.getcmdline()
 
-  -- Parse the command
   local parsed = parse_substitute_command(cmdline)
   if not parsed then
     return -- Not a substitute command
   end
-
-  dashboard_state.last_parsed = parsed
 
   -- Build content
   local lines = {}
@@ -549,26 +536,38 @@ function M.refresh_dashboard(cmdline)
     buf_id = buffer_create()
   end
   buffer_refresh(buf_id, lines)
-
-  -- Apply highlights synchronously
   apply_highlights(buf_id, lines, parsed)
 
   -- Refresh window
+  local win_created = false
   local win_id = float_state.win_id
   if not (is_valid_win(win_id) and is_win_in_tabpage(win_id)) then
     window_close()
     local win_config = compute_config(buf_id)
     win_id = vim.api.nvim_open_win(buf_id, false, win_config)
+    win_created = true
   else
     ---@cast win_id integer
     local new_config = compute_config(buf_id)
     vim.api.nvim_win_set_config(win_id, new_config)
   end
 
-  -- Force redraw to update floating window
-  vim.cmd('redraw')
+  -- Repaint the float (see doc/stale-float-redraw-issue.md). During
+  -- 'inccommand' preview, :redraw and nvim__redraw skip update_screen(), so
+  -- the only repaint path is command_line_changed(). <C-r><C-r>_ (insert the
+  -- always-empty black-hole register literally) reaches it without modifying
+  -- the cmdline: fresh paint, no CmdlineChanged autocmd, no flicker.
+  vim.api.nvim_feedkeys(vim.keycode('<C-r><C-r>_'), 'nt', true)
+  if win_created then
+    -- A float created in this event-loop tick misses the first paint
+    -- (first-ever preview open/close cycle); re-feed once shortly after
+    vim.defer_fn(function()
+      if vim.fn.getcmdtype() == ':' and is_valid_win(win_id) then
+        vim.api.nvim_feedkeys(vim.keycode('<C-r><C-r>_'), 'nt', true)
+      end
+    end, 50)
+  end
 
-  -- Update cache
   float_state.buf_id = buf_id
   float_state.win_id = win_id
 end
@@ -580,23 +579,18 @@ function M.close_dashboard()
     vim.api.nvim_buf_delete(float_state.buf_id, { force = true })
     float_state.buf_id = nil
   end
-  dashboard_state.last_parsed = nil
 end
 
 ---Toggle the dashboard visibility
 function M.toggle_dashboard()
-  -- Use hidden state directly instead of is_shown() which may not be reliable after scheduled close
-  if dashboard_state.hidden then
-    -- Currently hidden, show it
-    dashboard_state.hidden = false
-    utils.trigger_cmdline_refresh(M.invalidate_cache)
-  else
-    -- Currently shown (or would be shown), hide it
-    dashboard_state.hidden = true
-    vim.schedule(function()
+  dashboard_state.hidden = not dashboard_state.hidden
+  vim.schedule(function()
+    if dashboard_state.hidden then
       M.close_dashboard()
-    end)
-  end
+    else
+      M.refresh_dashboard()
+    end
+  end)
 end
 
 ---Setup autocmds for the dashboard
@@ -625,31 +619,28 @@ function M.setup()
 
       local cmdline = vim.fn.getcmdline()
 
-      -- Quick check: does it look like a substitute command?
       if not utils.is_substitute_cmd(cmdline) then
-        -- Not a substitute command - always clear cache and close dashboard if open
-        dashboard_state.last_parsed = nil
-        dashboard_state.skip_count = 0
         if is_valid_win(float_state.win_id) and is_win_in_tabpage(float_state.win_id) then
           M.close_dashboard()
         end
         return
       end
 
-      -- Handle fake keystroke events
-      if dashboard_state.skip_count > 0 then
-        dashboard_state.skip_count = dashboard_state.skip_count - 1
-        if dashboard_state.skip_count == 0 then
-          -- Fake keystroke complete, now refresh
-          M.refresh_dashboard(cmdline)
-        end
+      -- Refresh from a scheduled callback: it runs while the cmdline waits
+      -- for the next key, after this key's own processing. refresh_pending
+      -- coalesces event bursts into a single refresh.
+      if dashboard_state.refresh_pending then
         return
       end
-
-      -- Real user change - trigger fake keystroke to force proper redraw
-      -- Set skip_count to 2 (one for space, one for backspace)
-      dashboard_state.skip_count = 2
-      utils.trigger_cmdline_refresh()
+      dashboard_state.refresh_pending = true
+      vim.schedule(function()
+        dashboard_state.refresh_pending = false
+        -- Cmdline may have been left before the callback ran
+        if vim.fn.getcmdtype() ~= ':' then
+          return
+        end
+        M.refresh_dashboard()
+      end)
     end,
   })
 

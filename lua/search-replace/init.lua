@@ -196,7 +196,6 @@
 local M = {}
 
 local core = require('search-replace.core')
-local utils = require('search-replace.utils')
 local dashboard = require('search-replace.dashboard')
 
 -- Default configuration (merged from config.lua)
@@ -265,8 +264,6 @@ local function setup_keymaps(keymap_config)
       local cmd, move_left = core.populate_searchline('n')
       local cursor_keys = string.rep(vim.keycode('<Left>'), move_left)
       vim.fn.feedkeys(':' .. cmd .. cursor_keys, 'n')
-      -- Trigger refresh to ensure inccommand highlights appear
-      utils.trigger_cmdline_refresh(dashboard.invalidate_cache)
     end, { desc = 'Search and replace word under cursor' })
 
     -- Visual mode mapping
@@ -274,8 +271,6 @@ local function setup_keymaps(keymap_config)
       local cmd, move_left = core.populate_searchline('v')
       local cursor_keys = string.rep(vim.keycode('<Left>'), move_left)
       vim.fn.feedkeys(':' .. vim.keycode('<C-u>') .. cmd .. cursor_keys, 'n')
-      -- Trigger refresh to ensure inccommand highlights appear
-      utils.trigger_cmdline_refresh(dashboard.invalidate_cache)
     end, { desc = 'Search and replace visual selection' })
   end
 

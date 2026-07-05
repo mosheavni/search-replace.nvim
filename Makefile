@@ -1,6 +1,6 @@
-.PHONY: all lint test prepare clean docs
+.PHONY: all lint test test-screen prepare clean docs
 
-all: test
+all: test test-screen
 
 
 lint:
@@ -9,6 +9,12 @@ lint:
 
 test: prepare
 	nvim --headless --noplugin -u tests/minimal_init.vim -c "PlenaryBustedDirectory tests { minimal_init = './tests/minimal_init.vim' }"
+
+# Screen-level regression test for the stale-float-redraw issue
+# (doc/stale-float-redraw-issue.md). Drives a real nvim in :terminal and
+# asserts on the composed screen - catches paint bugs unit tests can't see.
+test-screen:
+	nvim --headless --clean -l tests/screen/redraw_screen.lua
 
 prepare:
 	@test -d ../plenary.nvim || git clone --depth 1 https://github.com/nvim-lua/plenary.nvim ../plenary.nvim

@@ -36,3 +36,6 @@ jobs:
         run: |
           nvim --version
           make test
+
+      - name: Run screen redraw regression test
+        run: make test-screen

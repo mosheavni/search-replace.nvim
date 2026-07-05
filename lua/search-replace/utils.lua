@@ -5,14 +5,8 @@
 ---- Pattern constants for substitute command detection
 ---- `parse_substitute_cmd()` - Parses `:s` commands into components
 ---- `split_by_separator()` - Splits strings while respecting escaped separators
----- `trigger_cmdline_refresh()` - Forces cmdline refresh via fake keystroke
 ---- `normalize_parts()` - Ensures command parts array has 4 elements
 ---- `get_visual_selection()` - Retrieves visual selection text
----
----The fake keystroke technique (space + backspace) is used for toggle operations
----to trigger CmdlineChanged and properly refresh the dashboard. This is only
----used for one-time operations (toggles), not during typing, to avoid
----interfering with inccommand preview.
 ---@brief ]]
 
 ---@tag search-replace.utils
@@ -23,7 +17,6 @@
 ---@field is_substitute_cmd fun(cmd: string): boolean Check if a command looks like a substitute command
 ---@field split_by_separator fun(str: string, sep: string): string[] Split string by separator, respecting escapes
 ---@field parse_substitute_cmd fun(cmd: string): ParsedSubstituteCmd|nil Parse a substitute command into components
----@field trigger_cmdline_refresh fun(invalidate_fn?: function) Trigger a cmdline refresh via fake keystroke
 ---@field normalize_parts fun(parts: string[]): string[] Normalize command parts to always have 4 elements
 ---@field get_visual_selection fun(): string Get the visual selection and exit visual mode
 local M = {}
@@ -120,30 +113,6 @@ function M.parse_substitute_cmd(cmd)
     replace = replace,
     flags = flags,
   }
-end
-
----Trigger a cmdline refresh via fake keystroke (space + backspace)
----This triggers CmdlineChanged which properly refreshes the dashboard.
----Only use this for one-time operations (toggles), not for every keystroke.
----@param invalidate_fn? fun() Optional function to call before triggering (e.g., cache invalidation)
----@return nil
-function M.trigger_cmdline_refresh(invalidate_fn)
-  vim.defer_fn(function()
-    if invalidate_fn then
-      invalidate_fn()
-    end
-    -- Save cursor position before triggering refresh
-    local pos = vim.fn.getcmdpos()
-    local cmd_len = #vim.fn.getcmdline()
-    -- Calculate how many <Left> keys needed to restore position after going to end
-    local chars_to_move_left = cmd_len - pos + 1
-
-    -- Go to end, insert space, delete it, then restore position
-    -- This triggers CmdlineChanged which refreshes the dashboard
-    -- Use 't' flag to handle keys as if typed (needed for inccommand)
-    local restore_keys = string.rep(vim.keycode('<Left>'), chars_to_move_left)
-    vim.api.nvim_feedkeys(vim.keycode('<End>') .. ' ' .. vim.keycode('<BS>') .. restore_keys, 'nt', true)
-  end, 10)
 end
 
 ---Normalize command parts to always have 4 elements: range, search, replace, flags

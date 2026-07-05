@@ -85,14 +85,6 @@ end
 ---@return string cmd The new command line text
 function M.set_cmd_and_pos()
   vim.fn.setcmdpos(sar_state.cursor_pos)
-
-  -- Trigger dashboard refresh via fake keystroke
-  -- This causes a one-time CmdlineChanged event which refreshes the dashboard
-  local ok, dashboard = pcall(require, 'search-replace.dashboard')
-  if ok and dashboard and dashboard.invalidate_cache then
-    utils.trigger_cmdline_refresh(dashboard.invalidate_cache)
-  end
-
   return sar_state.new_cmd
 end
 

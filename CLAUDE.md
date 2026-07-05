@@ -63,81 +63,70 @@ The plugin follows a modular architecture with four main components:
 - Pattern constants for substitute command detection
 - `parse_substitute_cmd()` - parses `:s` commands into range/separator/magic/search/replace/flags
 - `split_by_separator()` - splits strings while respecting escaped separators
-- `trigger_cmdline_refresh()` - uses fake keystroke (space + backspace) to force cmdline refresh for toggles
 
 ## Key Implementation Details
 
 - Toggle functions return expression strings that Neovim evaluates (using `{ expr = true }` in keymap)
 - The `<C-\>e` pattern allows replacing the entire command line via expression evaluation
-- The fake keystroke uses `nvim_feedkeys(..., 'nt', true)` to behave like typed input for inccommand
 - The plugin auto-detects any substitute command (not just those started via `<leader>r`) to show the dashboard
 
 ## Critical: Floating Window Redraw During Cmdline Mode
 
 **DO NOT BREAK THIS** - The dashboard must update correctly while the user types in cmdline mode.
+Full history of the problem and all failed approaches: `doc/stale-float-redraw-issue.md`. Read it
+before touching the refresh logic — several "obvious" fixes are documented failures.
 
 ### The Problem
 
-When `CmdlineChanged` fires, `vim.fn.getcmdline()` returns the correct value and we correctly update the buffer content. However, **the floating window doesn't visually redraw** to show the new buffer content. Neither `vim.cmd('redraw')` nor `vim.cmd('redraw!')` work during cmdline mode.
+While 'inccommand' preview is active, the `cmdpreview` flag makes `:redraw`, `redraw!`, and
+`nvim__redraw` skip `update_screen()` entirely. The only code path that repaints the screen
+(floats included) during cmdline editing is `update_screen()` inside `cmdpreview_may_show()`,
+reached via `command_line_changed()` — i.e. only while processing a key whose handler returns
+`CMDLINE_CHANGED`. Updating the float buffer is never enough; nothing paints it.
 
-### The Solution: Fake Keystrokes with Skip Counter
+### The Solution: scheduled refresh + `<C-r><C-r>_` repaint key
 
-The only way to force a proper visual refresh of floating windows during cmdline mode is to send fake keystrokes (space + backspace) via `trigger_cmdline_refresh()`. This triggers Neovim's internal redraw mechanism.
+1. The `CmdlineChanged` autocmd never refreshes directly. It sets `refresh_pending` and
+   `vim.schedule()`s one coalesced `refresh_dashboard()` per event-loop tick.
+2. `refresh_dashboard()` updates the float buffer/window, then feeds `<C-r><C-r>_`
+   (insert the black-hole register literally) with `nvim_feedkeys(..., 'nt', true)`.
+   That key path returns `CMDLINE_CHANGED` → re-enters `command_line_changed()` →
+   `update_screen()` → float painted with current content. The register is always empty,
+   so the cmdline text/position don't change: no `CmdlineChanged` autocmd (no loop),
+   no cursor jump, no flicker, and the inccommand preview re-runs with the same command
+   (visually stable).
+3. A float window created in the current tick misses that first paint; `refresh_dashboard()`
+   re-feeds the key once ~50ms later (only on creation, guarded by `win_created`).
 
-However, fake keystrokes cause **two** `CmdlineChanged` events (one for space, one for backspace), which would create an infinite loop without proper handling.
+No other refresh triggers exist: the populate keymaps and the `<C-\>e` toggles rely on the
+`CmdlineChanged` events they naturally produce.
 
-### The skip_count Mechanism
+### Debug Logging
 
-The `dashboard_state.skip_count` counter prevents infinite loops:
+There is no logging in the code (removed after the issue was solved). If you need to debug
+cmdline-mode behavior again, remember `:messages` is unusable while the cmdline is occupied —
+log to a file instead (e.g. `vim.log.new()` on 0.12+). See the "Debug logging" section of
+`doc/stale-float-redraw-issue.md` for the ready-made recipe.
 
-```lua
--- In CmdlineChanged callback:
-if dashboard_state.skip_count > 0 then
-  dashboard_state.skip_count = dashboard_state.skip_count - 1
-  if dashboard_state.skip_count == 0 then
-    -- Fake keystroke sequence complete, now refresh
-    M.refresh_dashboard(cmdline)
-  end
-  return  -- Skip processing for fake keystroke events
-end
+### Testing
 
--- Real user change - trigger fake keystroke
-dashboard_state.skip_count = 2  -- Skip next 2 events (space + backspace)
-utils.trigger_cmdline_refresh()
+Run the automated screen-level regression test after any change to refresh logic:
+
+```bash
+make test-screen
 ```
 
-**Flow:**
-1. User types → `skip_count=0` → set to 2, trigger fake keystroke
-2. Space added → `CmdlineChanged` → `skip_count=2` → decrement to 1, skip
-3. Backspace → `CmdlineChanged` → `skip_count=1` → decrement to 0, refresh dashboard
+It drives a real nvim inside `:terminal` (`tests/screen/redraw_screen.lua`) and asserts on the
+composed screen — the only way to catch "float is one keystroke behind" paint bugs, which unit
+tests cannot see (the buffer content is always correct; only the paint lags). It verifies: float
+appears immediately on `<leader>r`, tracks every keystroke live, updates on toggles, inccommand
+preview stays alive, and the float closes on cmdline leave. CI runs it on stable and nightly.
 
-### Critical Implementation Details
-
-1. **`trigger_cmdline_refresh()` in `utils.lua`**:
-   - Must use `vim.api.nvim_feedkeys(..., 'nt', true)` - the `'t'` flag makes keys behave like typed input
-   - Without `'t'` flag, inccommand won't process the keystrokes properly
-   - The `true` for `escape_csi` is required
-   - Uses `vim.defer_fn(..., 10)` to schedule after current event processing
-
-2. **Cannot refresh during `<C-\>e` expression evaluation**:
-   - `set_cmd_and_pos()` is called during expression evaluation
-   - Cannot modify buffers/windows in this context (causes E565 error)
-   - Must use `vim.defer_fn()` to schedule the refresh after evaluation completes
-
-3. **Initial `<leader>r` needs explicit refresh**:
-   - The `populate_searchline()` function just returns the command string
-   - The keymap must call `trigger_cmdline_refresh()` after `feedkeys()` to trigger inccommand
-
-### Testing Checklist
-
-When modifying refresh logic, always verify:
-- [ ] Inccommand highlights appear on initial `<leader>r`
-- [ ] Inccommand highlights persist while typing in the substitute command
-- [ ] Inccommand highlights update after toggles (`<M-d>`, `<M-g>`, etc.)
-- [ ] Dashboard shows correct values after all operations (no stale state)
+Manual checklist (things the screen test can't fully capture):
+- [ ] No visible flicker while typing
+- [ ] Inccommand highlights persist while typing and after toggles
 - [ ] No E565 errors when using toggles
-- [ ] No infinite loops or heavy flickering
-- [ ] No 1-second delays on keystrokes
+- [ ] No input delays
 
 ## Code Style
 

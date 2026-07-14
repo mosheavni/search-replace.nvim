@@ -22,35 +22,14 @@ A Neovim plugin for enhanced search and replace with a floating dashboard that s
 
 ## Installation
 
-### lazy.nvim
+### [vim.pack](https://neovim.io/doc/user/pack.html#vim.pack) — native plugin manager
 
 ```lua
-{
-  'mosheavni/search-replace.nvim',
-  config = function()
-    require('search-replace').setup()
-  end,
-}
-```
-
-### packer.nvim
-
-```lua
-use({
-  'mosheavni/search-replace.nvim',
-  config = function()
-    require('search-replace').setup()
-  end,
+vim.pack.add({
+  { src = 'https://github.com/mosheavni/search-replace.nvim' },
 })
-```
 
-### vim-plug
-
-```vim
-Plug 'mosheavni/search-replace.nvim'
-
-" In your init.lua or after/plugin:
-lua require('search-replace').setup()
+require('search-replace').setup()
 ```
 
 ## Configuration
@@ -174,8 +153,8 @@ The demo covers all features with step-by-step instructions:
 
 **To use the demo:**
 
-1. Open the file: `:e ~/.local/share/nvim/lazy/search-replace.nvim/demo/interactive_demo.txt`
-   (adjust path based on your plugin manager)
+1. Open the file: `:e ~/.local/share/nvim/site/pack/core/opt/search-replace.nvim/demo/interactive_demo.txt`
+   (or `:echo stdpath('data')` and append `/site/pack/core/opt/search-replace.nvim/demo/interactive_demo.txt`)
 2. Enable live preview: `:set inccommand=split`
 3. Follow the instructions in each section
 
